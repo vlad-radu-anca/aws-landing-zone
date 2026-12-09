@@ -75,8 +75,8 @@ module "scp_org_baseline" {
   ]
 
   # Attached at the root, so it applies to every account including future ones.
-  target_ids = [module.organization.root_id]
-  tags       = local.tags
+  targets = { root = module.organization.root_id }
+  tags    = local.tags
 }
 
 module "scp_identity_baseline" {
@@ -92,8 +92,8 @@ module "scp_identity_baseline" {
     module.statements.deny_identity_center_instances,
   ]
 
-  target_ids = [module.organization.root_id]
-  tags       = local.tags
+  targets = { root = module.organization.root_id }
+  tags    = local.tags
 }
 
 ########################################
@@ -113,12 +113,12 @@ module "scp_workloads" {
     [module.statements.require_imdsv2],
   )
 
-  target_ids = [
-    module.organization.organizational_unit_ids["Workloads/Prod"],
-    module.organization.organizational_unit_ids["Workloads/NonProd"],
-    module.organization.organizational_unit_ids["Infrastructure"],
-    module.organization.organizational_unit_ids["Security"],
-  ]
+  targets = {
+    prod           = module.organization.organizational_unit_ids["Workloads/Prod"]
+    nonprod        = module.organization.organizational_unit_ids["Workloads/NonProd"]
+    infrastructure = module.organization.organizational_unit_ids["Infrastructure"]
+    security       = module.organization.organizational_unit_ids["Security"]
+  }
   tags = local.tags
 }
 
@@ -133,8 +133,8 @@ module "scp_workloads_gpu" {
     [module.statements.require_imdsv2],
   )
 
-  target_ids = [module.organization.organizational_unit_ids["Workloads/Gpu"]]
-  tags       = local.tags
+  targets = { gpu = module.organization.organizational_unit_ids["Workloads/Gpu"] }
+  tags    = local.tags
 }
 
 module "scp_sandbox" {
@@ -148,8 +148,8 @@ module "scp_sandbox" {
     [module.statements.restrict_instance_types],
   )
 
-  target_ids = [module.organization.organizational_unit_ids["Sandbox"]]
-  tags       = local.tags
+  targets = { sandbox = module.organization.organizational_unit_ids["Sandbox"] }
+  tags    = local.tags
 }
 
 ########################################
