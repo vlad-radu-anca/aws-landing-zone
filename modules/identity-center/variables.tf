@@ -24,11 +24,11 @@ variable "groups" {
 }
 
 variable "assignments" {
-  description = "Grants of a permission set to a group across a set of accounts. Access is always granted to groups, never to individual users."
+  description = "Grants of a permission set to a group across accounts, given as a map of account name to account ID. Access is always granted to groups, never to individual users."
   type = list(object({
     group          = string
     permission_set = string
-    account_ids    = list(string)
+    accounts       = map(string)
   }))
   default = []
 }
