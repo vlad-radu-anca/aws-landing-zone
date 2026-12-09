@@ -12,8 +12,25 @@
 
 locals {
   accounts = {
+    # Shared, owned by the platform: security tooling (delegated administrator
+    # for GuardDuty, Security Hub, Access Analyzer) and the organization's logs.
+    security    = { ou = "Security" }
+    log-archive = { ou = "Security" }
+
     # Personal site: static on S3 and CloudFront, Lambda behind API Gateway.
     website = { ou = "Workloads/Prod" }
+
+    # Self-hosted clinical assistant: needs GPUs, so the one OU where us-west-2
+    # is allowed. New accounts start with 0 GPU quota: request it early.
+    clinical-ai = { ou = "Workloads/Gpu" }
+
+    # Projects deployed for a demo, then destroyed.
+    agentcore = { ou = "Workloads/NonProd" } # agentcore-order-agent
+    iot       = { ou = "Workloads/NonProd" } # IoT platform (planned)
+    data      = { ou = "Workloads/NonProd" } # data and MLOps platform (planned)
+
+    # Experiments: cheap instance types only, EU only.
+    sandbox = { ou = "Sandbox" }
   }
 }
 
