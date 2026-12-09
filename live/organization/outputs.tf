@@ -20,6 +20,7 @@ output "scp_document_sizes" {
       org-baseline      = module.scp_org_baseline
       identity-baseline = module.scp_identity_baseline
       workloads         = module.scp_workloads
+      workloads-gpu     = module.scp_workloads_gpu
       sandbox           = module.scp_sandbox
       } : k => {
       size      = m.document_size

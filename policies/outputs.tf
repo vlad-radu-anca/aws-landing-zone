@@ -24,8 +24,13 @@ output "protect_securityhub" {
 }
 
 output "region_restriction" {
-  description = "Denies actions outside the allowed regions, exempting global services."
-  value       = local.statement_region_restriction
+  description = "A list of two statements, for concat() into an SCP: deny actions outside allowed_regions (global services exempt), and deny ACM outside allowed_regions plus us-east-1, where CloudFront certificates live."
+  value       = local.region_statements["standard"]
+}
+
+output "region_restriction_gpu" {
+  description = "The same two statements for gpu_allowed_regions, for the GPU OU only."
+  value       = local.region_statements["gpu"]
 }
 
 output "deny_root_user" {
@@ -51,4 +56,9 @@ output "deny_public_s3" {
 output "restrict_instance_types" {
   description = "Denies EC2 instance types outside the sandbox allow list."
   value       = local.statement_restrict_instance_types
+}
+
+output "deny_identity_center_instances" {
+  description = "Denies member accounts creating their own IAM Identity Center instance, so the organization instance stays the only one."
+  value       = local.statement_deny_identity_center_instances
 }

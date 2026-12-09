@@ -12,9 +12,15 @@ permissions:
   id-token: write
   pull-requests: write
 
+# One change to the organization at a time.
+concurrency:
+  group: landing-zone-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
-  TF_VERSION: "1.10.5"
+  TF_VERSION: "1.16.4"
   AWS_REGION: eu-central-1
+  TF_IN_AUTOMATION: "1"
 
 jobs:
   validate:
@@ -73,76 +79,119 @@ jobs:
     name: plan (live/organization)
     needs: [validate, lint]
     runs-on: ubuntu-latest
-    # Only runs when the repository has the deployment role configured. Without
-    # it the workflow still validates, so a fork or a fresh clone stays green.
-    if: vars.AWS_PLAN_ROLE_ARN != ''
+    # Pull requests from forks get no OIDC token and no secrets: they validate only.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     defaults:
       run:
         working-directory: live/organization
+    env:
+      TF_VAR_billing_alert_email: ${{ secrets.BILLING_ALERT_EMAIL }}
+      TF_VAR_organization_id: ${{ secrets.ORGANIZATION_ID }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Assume the read-only plan role
         uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-landing-zone-plan
+          mask-aws-account-id: true
 
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
 
-      - run: terraform init -backend-config=backend.hcl -input=false
+      - name: Configure the state backend
+        env:
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: |
+          printf 'bucket = "%s"\nregion = "%s"\n' "$STATE_BUCKET" "$AWS_REGION" > backend.hcl
+          terraform init -backend-config=backend.hcl -input=false -no-color >/dev/null
 
+      # The full plan carries account IDs in every ARN, and the logs of a public
+      # repository are public: it is printed only when planning fails.
       - name: Plan
-        id: plan
-        run: terraform plan -no-color -input=false -lock=false -out=tfplan
-        continue-on-error: true
+        run: |
+          if ! terraform plan -lock=false -input=false -no-color -out=tfplan > plan.log 2>&1; then
+            cat plan.log
+            exit 1
+          fi
+          terraform show -json tfplan > plan.json
 
-      - name: Comment the plan on the pull request
+      - name: Summarise
+        run: |
+          jq -r '
+            [.resource_changes[] | select(.change.actions != ["no-op"]) |
+              {a: (.change.actions | join(" and ")), r: .address}] as $c
+            | ($c | group_by(.a) | map("\(length) to \(.[0].a)") | join(", ")) as $counts
+            | "### Landing zone plan\n",
+              (if ($c | length) == 0 then "No changes." else
+                "**\($counts)**\n\n<details><summary>Resources</summary>\n\n```text",
+                ($c[] | "\(.a): \(.r)"),
+                "```\n</details>" end)
+          ' plan.json > summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on the pull request
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v8
-        env:
-          PLAN: ${{ steps.plan.outputs.stdout }}
         with:
           script: |
-            const plan = (process.env.PLAN || '').slice(0, 60000)
-            await github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `#### Terraform plan \`${{ steps.plan.outcome }}\`\n\n<details><summary>Show plan</summary>\n\n\`\`\`terraform\n${plan}\n\`\`\`\n\n</details>`,
-            })
-
-      - name: Fail if the plan failed
-        if: steps.plan.outcome == 'failure'
-        run: exit 1
+            const body = "<!-- landing-zone-plan -->\n" + require("fs").readFileSync("live/organization/summary.md", "utf8");
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const previous = comments.find(c => c.body.startsWith("<!-- landing-zone-plan -->"));
+            if (previous) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
 
   apply:
     name: apply (live/organization)
     needs: plan
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.AWS_APPLY_ROLE_ARN != ''
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
-    # A protected environment turns the apply into a reviewed step rather than
-    # something that happens the moment a pull request merges.
+    # The apply role trusts only this environment, and the environment requires
+    # a reviewer: merging a pull request is not enough to change the organization.
     environment: landing-zone
     defaults:
       run:
         working-directory: live/organization
+    env:
+      TF_VAR_billing_alert_email: ${{ secrets.BILLING_ALERT_EMAIL }}
+      TF_VAR_organization_id: ${{ secrets.ORGANIZATION_ID }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Assume the deployment role
+      - name: Assume the apply role
         uses: aws-actions/configure-aws-credentials@v5
         with:
-          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-landing-zone-apply
+          mask-aws-account-id: true
 
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
 
-      - run: terraform init -backend-config=backend.hcl -input=false
-      - run: terraform apply -auto-approve -input=false
+      - name: Configure the state backend
+        env:
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: |
+          printf 'bucket = "%s"\nregion = "%s"\n' "$STATE_BUCKET" "$AWS_REGION" > backend.hcl
+          terraform init -backend-config=backend.hcl -input=false -no-color >/dev/null
+
+      # Only the summary line is printed, for the same reason as the plan.
+      - name: Apply
+        run: |
+          if ! terraform apply -auto-approve -input=false -no-color > apply.log 2>&1; then
+            grep -E '^(Error|│)' apply.log | head -60
+            exit 1
+          fi
+          grep -E '^Apply complete' apply.log | tee -a "$GITHUB_STEP_SUMMARY"

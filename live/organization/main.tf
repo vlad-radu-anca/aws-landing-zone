@@ -14,28 +14,43 @@ locals {
     Component = "landing-zone"
   }
 
-  allowed_regions = ["eu-central-1", "eu-west-1"]
+  # EU by default. us-west-2 only for the GPU OU, where it is the region GPU
+  # capacity was found; us-east-1 only for global services and CloudFront's ACM
+  # certificates (see policies/statements.tf).
+  allowed_regions     = ["eu-central-1", "eu-west-1"]
+  gpu_allowed_regions = ["eu-central-1", "eu-west-1", "us-west-2"]
 }
 
 module "statements" {
   source = "../../policies"
 
-  allowed_regions = local.allowed_regions
+  allowed_regions     = local.allowed_regions
+  gpu_allowed_regions = local.gpu_allowed_regions
+}
+
+import {
+  to = module.organization.aws_organizations_organization.this[0]
+  id = var.organization_id
 }
 
 module "organization" {
   source = "../../modules/organization"
 
-  # The organization already exists in most real accounts; flip this on for a
-  # greenfield management account.
-  create_organization = var.create_organization
+  # The organization is created by enabling IAM Identity Center in the console
+  # (Identity Center has no API to enable it), and adopted below with an import
+  # block, so its settings, policy types and trusted services are still managed
+  # here.
+  create_organization = true
 
   organizational_units = {
     Security       = {}
     Infrastructure = {}
-    Workloads      = { children = ["Prod", "NonProd"] }
-    Sandbox        = {}
-    Suspended      = {}
+    # Gpu holds accounts that need GPU instances (private-clinical-ai). It is a
+    # sibling of Prod and NonProd, not a child, because an SCP can only deny: a
+    # stricter lock on a parent could never be loosened below it.
+    Workloads = { children = ["Prod", "NonProd", "Gpu"] }
+    Sandbox   = {}
+    Suspended = {}
   }
 
   tags = local.tags
@@ -68,12 +83,13 @@ module "scp_identity_baseline" {
   source = "../../modules/scp"
 
   name        = "${local.project_name}-identity-baseline"
-  description = "Denies root user activity and protects the platform roles"
+  description = "Denies root user activity, protects the platform roles, keeps one Identity Center"
 
   statements = [
     module.statements.deny_root_user,
     module.statements.protect_platform_roles,
     module.statements.deny_public_s3,
+    module.statements.deny_identity_center_instances,
   ]
 
   target_ids = [module.organization.root_id]
@@ -84,22 +100,41 @@ module "scp_identity_baseline" {
 # Guardrails per organizational unit
 ########################################
 
+# The region lock is attached to each OU that needs it rather than to the
+# Workloads parent, so the Gpu OU can have a wider list.
 module "scp_workloads" {
   source = "../../modules/scp"
 
   name        = "${local.project_name}-workloads"
-  description = "Region lock and IMDSv2 requirement for workload accounts"
+  description = "EU region lock and IMDSv2 requirement for workload and shared accounts"
 
-  statements = [
+  statements = concat(
     module.statements.region_restriction,
-    module.statements.require_imdsv2,
-  ]
+    [module.statements.require_imdsv2],
+  )
 
   target_ids = [
-    module.organization.organizational_unit_ids["Workloads"],
+    module.organization.organizational_unit_ids["Workloads/Prod"],
+    module.organization.organizational_unit_ids["Workloads/NonProd"],
     module.organization.organizational_unit_ids["Infrastructure"],
+    module.organization.organizational_unit_ids["Security"],
   ]
   tags = local.tags
+}
+
+module "scp_workloads_gpu" {
+  source = "../../modules/scp"
+
+  name        = "${local.project_name}-workloads-gpu"
+  description = "Region lock widened to us-west-2 for GPU capacity, and IMDSv2"
+
+  statements = concat(
+    module.statements.region_restriction_gpu,
+    [module.statements.require_imdsv2],
+  )
+
+  target_ids = [module.organization.organizational_unit_ids["Workloads/Gpu"]]
+  tags       = local.tags
 }
 
 module "scp_sandbox" {
@@ -108,10 +143,10 @@ module "scp_sandbox" {
   name        = "${local.project_name}-sandbox"
   description = "Keeps sandbox accounts cheap and inside the approved regions"
 
-  statements = [
+  statements = concat(
     module.statements.region_restriction,
-    module.statements.restrict_instance_types,
-  ]
+    [module.statements.restrict_instance_types],
+  )
 
   target_ids = [module.organization.organizational_unit_ids["Sandbox"]]
   tags       = local.tags

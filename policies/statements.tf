@@ -65,37 +65,71 @@ locals {
     Resource = "*"
   }
 
-  # Deny anything outside the regions we operate in. The NotAction list carries
-  # the global services that only work in us-east-1; denying those would break
-  # IAM, CloudFront, Route 53 and billing everywhere.
-  statement_region_restriction = {
-    Sid      = "RegionLock"
-    Effect   = "Deny"
-    Resource = "*"
-    NotAction = [
-      "iam:*",
-      "organizations:*",
-      "route53:*",
-      "cloudfront:*",
-      "support:*",
-      "sts:*",
-      "budgets:*",
-      "ce:*",
-      "account:*",
-      "health:*",
-      "shield:*",
-      "waf:*",
-      "wafv2:*",
-      "globalaccelerator:*",
+  # Global services: their API calls go to us-east-1 whatever region the caller
+  # works in, so a region lock that denied them would break IAM, billing,
+  # CloudFront and Route 53 everywhere.
+  global_actions = [
+    "account:*",
+    "aws-portal:*",
+    "budgets:*",
+    "ce:*",
+    "cloudfront:*",
+    "cur:*",
+    "ec2:DescribeRegions",
+    "globalaccelerator:*",
+    "health:*",
+    "iam:*",
+    "organizations:*",
+    "pricing:*",
+    "route53:*",
+    "route53domains:*",
+    "s3:GetAccountPublic*",
+    "s3:ListAllMyBuckets",
+    "s3:PutAccountPublic*",
+    "shield:*",
+    "sts:*",
+    "support:*",
+    "trustedadvisor:*",
+    "waf:*",
+    "wafv2:*",
+  ]
+
+  # Only added when there are exempt principals: an empty condition list is not
+  # a valid policy.
+  region_exempt_condition = length(var.region_lock_exempt_principals) == 0 ? {} : {
+    ArnNotLike = { "aws:PrincipalArn" = var.region_lock_exempt_principals }
+  }
+
+  # Two statements per region list. The first denies everything outside the
+  # list except global services and ACM. The second allows ACM in us-east-1 as
+  # well, because CloudFront only accepts certificates from that region; every
+  # other ACM use stays inside the list.
+  region_statements = {
+    for name, regions in {
+      standard = var.allowed_regions
+      gpu      = var.gpu_allowed_regions
+      } : name => [
+      {
+        Sid       = name == "standard" ? "RegionLock" : "RegionLockGpu"
+        Effect    = "Deny"
+        Resource  = "*"
+        NotAction = concat(local.global_actions, ["acm:*"])
+        Condition = merge(
+          { StringNotEquals = { "aws:RequestedRegion" = regions } },
+          local.region_exempt_condition,
+        )
+      },
+      {
+        Sid      = name == "standard" ? "AcmRegionLock" : "AcmRegionLockGpu"
+        Effect   = "Deny"
+        Resource = "*"
+        Action   = "acm:*"
+        Condition = merge(
+          { StringNotEquals = { "aws:RequestedRegion" = distinct(concat(regions, ["us-east-1"])) } },
+          local.region_exempt_condition,
+        )
+      },
     ]
-    Condition = {
-      StringNotEquals = {
-        "aws:RequestedRegion" = var.allowed_regions
-      }
-      ArnNotLike = {
-        "aws:PrincipalArn" = var.region_lock_exempt_principals
-      }
-    }
   }
 
   # The account root user should never be used for day to day work. Identity
@@ -134,6 +168,15 @@ locals {
         "aws:PrincipalArn" = var.platform_admin_principals
       }
     }
+  }
+
+  # One Identity Center for the organization, in the management account. A member
+  # account creating its own instance would be a second, unmanaged way in.
+  statement_deny_identity_center_instances = {
+    Sid      = "DenyIdcInstances"
+    Effect   = "Deny"
+    Action   = "sso:CreateInstance"
+    Resource = "*"
   }
 
   # EC2 instances must use IMDSv2, which closes off the SSRF path to instance
