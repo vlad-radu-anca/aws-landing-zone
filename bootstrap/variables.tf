@@ -47,3 +47,13 @@ variable "apply_environment" {
   type        = string
   default     = "landing-zone"
 }
+
+variable "organization_id" {
+  description = "The organization (o-...). The plan role may only assume member read roles inside it."
+  type        = string
+
+  validation {
+    condition     = can(regex("^o-[a-z0-9]{10,32}$", var.organization_id))
+    error_message = "Expected an organization ID like o-abcd123456."
+  }
+}

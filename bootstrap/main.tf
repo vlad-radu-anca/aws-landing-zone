@@ -204,6 +204,28 @@ resource "aws_iam_role_policy_attachment" "plan_read_only" {
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
+# Plans of member account baselines (live/accounts/*) read inside each account
+# through its read-only platform-landing-zone-read role. Only that role: the plan
+# role must never reach OrganizationAccountAccessRole, which is administrator.
+data "aws_iam_policy_document" "plan_member_read" {
+  statement {
+    actions   = ["sts:AssumeRole"]
+    resources = ["arn:aws:iam::*:role/platform-landing-zone-read"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceOrgID"
+      values   = [var.organization_id]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "plan_member_read" {
+  name   = "assume-member-read-roles"
+  role   = aws_iam_role.plan.id
+  policy = data.aws_iam_policy_document.plan_member_read.json
+}
+
 # Applies from main after a reviewer approves the `landing-zone` environment.
 # Administrator, because the landing zone manages Organizations, IAM and
 # Identity Center; it is limited by who can assume it, not by what it can do.
