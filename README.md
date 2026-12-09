@@ -56,7 +56,7 @@ Service control policies are composed from statements in [`policies/`](policies/
 
 **Regions.** Workloads run in eu-central-1 and eu-west-1. Two exceptions are written into the policies rather than granted ad hoc:
 
-- **us-east-1 for global services and CloudFront certificates.** IAM, Organizations, billing, Route 53 and CloudFront send their API calls to us-east-1 whatever region you work in, so the lock exempts them. ACM is exempted in us-east-1 only, because CloudFront accepts certificates from nowhere else; every other ACM use stays in the EU.
+- **us-east-1 for global services and CloudFront certificates.** IAM, Organizations, billing, Route 53 and CloudFront send their API calls to us-east-1 whatever region you work in, so the lock exempts them. ACM is exempted in us-east-1 only, because CloudFront accepts certificates from nowhere else; every other ACM use stays in the EU. ACM also calls KMS on the caller's behalf to protect the certificate's key, so KMS calls made through ACM (`kms:ViaService`) are exempt too; any other KMS use in us-east-1 stays denied. The first real CloudFront deploy found that one.
 - **us-west-2 for the Gpu OU only**, where GPU capacity was actually available when the EU regions had none. An SCP can only deny, never grant back, so the lock is attached to each OU below Workloads instead of to Workloads itself; otherwise the Gpu OU could not be wider than its parent.
 
 [`modules/scp`](modules/scp/main.tf) fails at **plan** time if a document exceeds the limit, with a message pointing at the fix, rather than letting AWS reject it during apply. Every plan also reports the headroom left:
