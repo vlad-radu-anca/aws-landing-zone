@@ -18,10 +18,12 @@ locals {
   ]...)
 
   # One assignment per group, per account, per permission set.
+  # Keyed by account NAME, not ID: an account created in the same apply has no
+  # ID at plan time, and an unknown for_each key fails the plan.
   assignments = merge([
     for a in var.assignments : {
-      for account_id in a.account_ids :
-      "${a.group}/${a.permission_set}/${account_id}" => {
+      for account_name, account_id in a.accounts :
+      "${a.group}/${a.permission_set}/${account_name}" => {
         group          = a.group
         permission_set = a.permission_set
         account_id     = account_id

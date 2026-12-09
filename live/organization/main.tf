@@ -214,20 +214,21 @@ module "identity_center" {
     finance            = { description = "Reviews cost and usage" }
   }
 
-  # Assignments are commented out until real account IDs exist. The structure is
-  # what matters here: access is granted to groups, never to individual users.
-  # assignments = [
-  #   {
-  #     group          = "platform-engineers"
-  #     permission_set = "Administrator"
-  #     account_ids    = [var.security_account_id, var.log_archive_account_id]
-  #   },
-  #   {
-  #     group          = "developers"
-  #     permission_set = "PowerUser"
-  #     account_ids    = [var.sandbox_account_id]
-  #   },
-  # ]
+  # Access is granted to groups, never to individual users, and covers every
+  # vended account automatically. Users are added to the groups by hand in the
+  # console, so no personal details live in this public repository.
+  assignments = [
+    {
+      group          = "platform-engineers"
+      permission_set = "Administrator"
+      accounts       = { for name, account in aws_organizations_account.this : name => account.id }
+    },
+    {
+      group          = "platform-engineers"
+      permission_set = "ReadOnly"
+      accounts       = { for name, account in aws_organizations_account.this : name => account.id }
+    },
+  ]
 
   tags = local.tags
 }
