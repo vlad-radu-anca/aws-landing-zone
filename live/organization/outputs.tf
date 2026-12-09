@@ -22,9 +22,15 @@ output "scp_document_sizes" {
       workloads         = module.scp_workloads
       workloads-gpu     = module.scp_workloads_gpu
       sandbox           = module.scp_sandbox
+      suspended         = module.scp_suspended
       } : k => {
       size      = m.document_size
       remaining = m.size_remaining
     }
   }
+}
+
+output "account_ids" {
+  description = "Member account IDs by project name, read by each account's own configuration (live/accounts/<name>)."
+  value       = { for name, account in aws_organizations_account.this : name => account.id }
 }

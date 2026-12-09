@@ -209,6 +209,14 @@ locals {
     }
   }
 
+  # An account on its way out can do nothing until it is closed or moved back.
+  statement_deny_all = {
+    Sid      = "DenyAll"
+    Effect   = "Deny"
+    Action   = "*"
+    Resource = "*"
+  }
+
   # Sandbox accounts are for experimenting, not for running expensive hardware.
   statement_restrict_instance_types = {
     Sid      = "RestrictInstanceTypes"

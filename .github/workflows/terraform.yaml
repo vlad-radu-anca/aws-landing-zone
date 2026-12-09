@@ -87,6 +87,7 @@ jobs:
     env:
       TF_VAR_billing_alert_email: ${{ secrets.BILLING_ALERT_EMAIL }}
       TF_VAR_organization_id: ${{ secrets.ORGANIZATION_ID }}
+      TF_VAR_account_email_domain: ${{ secrets.ACCOUNT_EMAIL_DOMAIN }}
     steps:
       - uses: actions/checkout@v5
 
@@ -119,6 +120,33 @@ jobs:
             exit 1
           fi
           terraform show -json tfplan > plan.json
+
+      # Replacing an OU moves its accounts; replacing a policy attachment leaves
+      # accounts unguarded until it is back; deleting an account starts its
+      # closure. None of that should ever happen as a side effect, so the plan
+      # fails if it would. To do it on purpose, set the repository variable
+      # ALLOW_ORG_DESTROY=true for that one change (it shows in the audit log),
+      # then remove it.
+      - name: Refuse to delete or replace organization resources
+        if: vars.ALLOW_ORG_DESTROY != 'true'
+        run: |
+          destructive=$(jq -r '
+            .resource_changes[]
+            | select(.type | test("^aws_organizations_|^aws_iam_organizations_"))
+            | select(.change.actions | index("delete"))
+            | "\(.change.actions | join(" and ")): \(.address)"' plan.json)
+          if [[ -n "$destructive" ]]; then
+            echo "::error::this plan would delete or replace organization resources"
+            echo "$destructive"
+            {
+              echo "### Blocked: organization resources would be deleted or replaced"
+              echo '```text'
+              echo "$destructive"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "no organization resource is deleted or replaced"
 
       - name: Summarise
         run: |
@@ -164,6 +192,7 @@ jobs:
     env:
       TF_VAR_billing_alert_email: ${{ secrets.BILLING_ALERT_EMAIL }}
       TF_VAR_organization_id: ${{ secrets.ORGANIZATION_ID }}
+      TF_VAR_account_email_domain: ${{ secrets.ACCOUNT_EMAIL_DOMAIN }}
     steps:
       - uses: actions/checkout@v5
 

@@ -52,6 +52,7 @@ Service control policies are composed from statements in [`policies/`](policies/
 | `workloads` | Workloads/Prod, Workloads/NonProd, Infrastructure, Security | EU region lock, require IMDSv2 |
 | `workloads-gpu` | Workloads/Gpu | Region lock widened to us-west-2, require IMDSv2 |
 | `sandbox` | Sandbox | EU region lock, cap instance types |
+| `suspended` | Suspended | Deny everything, for accounts being retired |
 
 **Regions.** Workloads run in eu-central-1 and eu-west-1. Two exceptions are written into the policies rather than granted ad hoc:
 
@@ -67,6 +68,7 @@ scp_document_sizes = {
   workloads         = { size = 873, remaining = 4247 }
   workloads-gpu     = { size = 903, remaining = 4217 }
   sandbox           = { size = 914, remaining = 4206 }
+  suspended         = { size = 100, remaining = 5020 }
 }
 ```
 
@@ -84,6 +86,22 @@ Identity Center defines five permission sets, granted to groups and never to ind
 | `SecurityAudit` | 8 hours | Security review across the organization |
 | `Billing` | 4 hours | Cost and usage visibility |
 
+## Accounts
+
+One AWS account per project that runs on AWS, created from [`live/organization/accounts.tf`](live/organization/accounts.tf). Projects that only run on kind in CI need none.
+
+| Account | OU | For |
+| --- | --- | --- |
+| `website` | Workloads/Prod | Personal site: S3, CloudFront, Lambda |
+
+Adding a project:
+
+1. Create its root address, `aws-<name>@<domain>`, as a forwarding rule at the DNS provider. Every account needs a unique, working address.
+2. Add one line to `local.accounts` with its OU, and open a pull request. The plan shows the new account.
+3. Merge and approve the `landing-zone` environment.
+
+New accounts have **no root credentials**: centralised root access management lets the management account run the few tasks that need root (such as unlocking a bucket with a broken policy) without any member keeping a root password. Accounts are long-lived, because closing one takes 90 days; removing a line fails the plan rather than closing the account. To retire one, move it to Suspended, whose policy denies everything.
+
 ## Cost guardrails
 
 [`live/organization/billing.tf`](live/organization/billing.tf) watches spend for the whole organization from the management account, which pays for every member account:
@@ -98,6 +116,7 @@ The alert address comes from a secret, so it is not in the repository.
 Nothing in CI holds an AWS key. GitHub mints an OIDC token that AWS trusts, exchanged for a short-lived role. The roles trust this repository by its numeric owner and repository IDs (GitHub's immutable subject claim), so a renamed repository keeps access and a new repository reusing the name gets none.
 
 - **Pull request:** `fmt`, `validate` for every directory, `tflint`, `trivy`, then `plan` with a read-only role that reads the state without taking the lock. The comment lists the resources that would change, not their attributes: a full plan carries account IDs in every ARN, and the logs and comments of a public repository are public.
+- **Destroy guard:** the plan fails if it would delete or replace any organization, OU, policy, policy attachment or account. Replacing an OU moves its accounts and a detached policy leaves them unguarded, so that must never be a side effect. A deliberate removal needs the repository variable `ALLOW_ORG_DESTROY=true` for that one change, which the audit log records. The guard exists because it caught a real bug: a data source with `depends_on` made the root ID unknown whenever the organization's settings changed, and the plan wanted to replace every OU.
 - **Merge to `main`:** plan again, then `apply` with the apply role. That role trusts only the `landing-zone` environment, and the environment requires a reviewer, so merging alone never changes the organization.
 
 Role ARNs, the state bucket and the alert address are repository and environment **secrets**, not variables: none is a credential, but secrets are masked in public logs.
@@ -123,6 +142,7 @@ gh secret set AWS_PLAN_ROLE_ARN
 gh secret set TF_STATE_BUCKET
 gh secret set BILLING_ALERT_EMAIL
 gh secret set ORGANIZATION_ID      # aws organizations describe-organization --query Organization.Id
+gh secret set ACCOUNT_EMAIL_DOMAIN # domain of the member accounts' root addresses
 gh secret set AWS_APPLY_ROLE_ARN --env landing-zone   # after creating the environment with a required reviewer
 ```
 
@@ -137,7 +157,7 @@ From then on, a pull request shows the plan and a merge applies it after approva
 
 ## Status
 
-Activation in progress: the organization, OUs, guardrails, cost alerts and the pipeline's own roles are ready to apply. Next is account vending, one account per project that runs on AWS, each with its own state bucket, OIDC role and budget. The security baseline stays off until the Security and Log Archive accounts exist.
+Deployed from GitHub Actions since December 2026: the organization, OUs, guardrails, Identity Center and cost alerts. Account vending creates the accounts; next, each account gets its own baseline (state bucket, OIDC roles for its repository, budget) from `live/accounts/<name>`. The security baseline stays off until the Security and Log Archive accounts exist.
 
 ## License
 
