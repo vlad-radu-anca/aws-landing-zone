@@ -1,9 +1,14 @@
-# Bootstrap: creates the S3 bucket that holds the landing zone state.
+# Bootstrap: the two things the landing zone pipeline cannot create for itself.
 #
-# Chicken and egg: this configuration cannot store its own state in the bucket
-# it creates. Run it once with local state, commit the resulting state file to
-# a safe place (or re-import later), then every other configuration uses the
-# bucket. It is deliberately tiny so that re-creating it is cheap.
+#   1. The S3 bucket holding the landing zone state, in the management account.
+#   2. The GitHub OIDC roles the pipeline assumes: a read-only plan role for pull
+#      requests and main, and an apply role usable only from the protected
+#      `landing-zone` environment.
+#
+# Run once from a laptop with administrator credentials in the management
+# account (README, "First run"). The bucket is created empty with the AWS CLI
+# first and adopted here through an import block, so even this configuration
+# keeps its state in S3 and nothing lives on the laptop.
 
 terraform {
   required_version = ">= 1.10"
@@ -14,17 +19,38 @@ terraform {
       version = "~> 6.0"
     }
   }
+
+  backend "s3" {
+    key          = "landing-zone/bootstrap/terraform.tfstate"
+    use_lockfile = true
+    encrypt      = true
+  }
 }
 
 provider "aws" {
   region = var.region
+
+  default_tags {
+    tags = {
+      Terraform = "true"
+      Component = "landing-zone-bootstrap"
+    }
+  }
+}
+
+########################################
+# State bucket
+########################################
+
+import {
+  to = aws_s3_bucket.state
+  id = var.state_bucket_name
 }
 
 resource "aws_s3_bucket" "state" {
   bucket = var.state_bucket_name
 
-  # State is recoverable from git for everything except the mapping to real
-  # resources, so losing this bucket is painful. Keep it protected.
+  # Losing this bucket loses the mapping between the code and the organization.
   lifecycle {
     prevent_destroy = true
   }
@@ -59,6 +85,14 @@ resource "aws_s3_bucket_public_access_block" "state" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket_ownership_controls" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
 # Old state versions are worth keeping for a while, but not forever.
 resource "aws_s3_bucket_lifecycle_configuration" "state" {
   bucket = aws_s3_bucket.state.id
@@ -81,7 +115,6 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
   depends_on = [aws_s3_bucket_versioning.state]
 }
 
-# Deny any request that is not using TLS.
 data "aws_iam_policy_document" "state" {
   statement {
     sid       = "DenyInsecureTransport"
@@ -107,4 +140,81 @@ resource "aws_s3_bucket_policy" "state" {
   policy = data.aws_iam_policy_document.state.json
 
   depends_on = [aws_s3_bucket_public_access_block.state]
+}
+
+########################################
+# GitHub OIDC roles
+########################################
+
+# The account has one GitHub identity provider, shared by every repository that
+# deploys here. It already exists (created for private-clinical-ai), so it is
+# read, not created: an account can hold only one provider per URL.
+data "aws_iam_openid_connect_provider" "github" {
+  url = "https://token.actions.githubusercontent.com"
+}
+
+locals {
+  # GitHub's immutable subject names the repository by owner and repository ID,
+  # so a renamed repository keeps access and a new one reusing the name gets none.
+  trusted_subjects = {
+    plan = [
+      "${var.github_subject_prefix}:pull_request",
+      "${var.github_subject_prefix}:ref:refs/heads/main",
+    ]
+    apply = ["${var.github_subject_prefix}:environment:${var.apply_environment}"]
+  }
+}
+
+data "aws_iam_policy_document" "trust" {
+  for_each = local.trusted_subjects
+
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = each.value
+    }
+  }
+}
+
+# Plans on pull requests and on main. Read-only: it reads the state without
+# taking the lock, so a plan can never block or corrupt an apply.
+resource "aws_iam_role" "plan" {
+  name                 = "landing-zone-github-plan"
+  description          = "Terraform plan for ${var.github_repository} (pull requests and main)"
+  assume_role_policy   = data.aws_iam_policy_document.trust["plan"].json
+  max_session_duration = 3600
+}
+
+resource "aws_iam_role_policy_attachment" "plan_read_only" {
+  role       = aws_iam_role.plan.name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+# Applies from main after a reviewer approves the `landing-zone` environment.
+# Administrator, because the landing zone manages Organizations, IAM and
+# Identity Center; it is limited by who can assume it, not by what it can do.
+resource "aws_iam_role" "apply" {
+  name                 = "landing-zone-github-apply"
+  description          = "Terraform apply for ${var.github_repository} (environment ${var.apply_environment} only)"
+  assume_role_policy   = data.aws_iam_policy_document.trust["apply"].json
+  max_session_duration = 3600
+}
+
+resource "aws_iam_role_policy_attachment" "apply_admin" {
+  role       = aws_iam_role.apply.name
+  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
 }

@@ -25,3 +25,6 @@ terraform.rc
 .idea/
 .vscode/
 *.swp
+
+# Backend settings name the state bucket; CI writes them from a secret.
+backend.hcl

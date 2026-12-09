@@ -33,7 +33,8 @@ Root
 ├── Infrastructure    Shared networking and platform services
 ├── Workloads
 │   ├── Prod
-│   └── NonProd
+│   ├── NonProd
+│   └── Gpu           Accounts that need GPU instances, the one place us-west-2 is allowed
 ├── Sandbox           Cheap, region locked, instance types capped
 └── Suspended         Accounts on their way out, denied everything
 ```
@@ -47,18 +48,25 @@ Service control policies are composed from statements in [`policies/`](policies/
 | Policy | Attached to | Statements |
 | --- | --- | --- |
 | `org-baseline` | Root | Deny leaving the organization, deny stopping CloudTrail, GuardDuty, Config or Security Hub |
-| `identity-baseline` | Root | Deny root user activity, protect the platform roles, protect the S3 public access block |
-| `workloads` | Workloads, Infrastructure | Region lock, require IMDSv2 |
-| `sandbox` | Sandbox | Region lock, cap instance types |
+| `identity-baseline` | Root | Deny root user activity, protect the platform roles, protect the S3 public access block, deny member accounts their own Identity Center instance |
+| `workloads` | Workloads/Prod, Workloads/NonProd, Infrastructure, Security | EU region lock, require IMDSv2 |
+| `workloads-gpu` | Workloads/Gpu | Region lock widened to us-west-2, require IMDSv2 |
+| `sandbox` | Sandbox | EU region lock, cap instance types |
+
+**Regions.** Workloads run in eu-central-1 and eu-west-1. Two exceptions are written into the policies rather than granted ad hoc:
+
+- **us-east-1 for global services and CloudFront certificates.** IAM, Organizations, billing, Route 53 and CloudFront send their API calls to us-east-1 whatever region you work in, so the lock exempts them. ACM is exempted in us-east-1 only, because CloudFront accepts certificates from nowhere else; every other ACM use stays in the EU.
+- **us-west-2 for the Gpu OU only**, where GPU capacity was actually available when the EU regions had none. An SCP can only deny, never grant back, so the lock is attached to each OU below Workloads instead of to Workloads itself; otherwise the Gpu OU could not be wider than its parent.
 
 [`modules/scp`](modules/scp/main.tf) fails at **plan** time if a document exceeds the limit, with a message pointing at the fix, rather than letting AWS reject it during apply. Every plan also reports the headroom left:
 
 ```
 scp_document_sizes = {
   org-baseline      = { size = 954, remaining = 4166 }
-  identity-baseline = { size = 817, remaining = 4303 }
-  workloads         = { size = 616, remaining = 4504 }
-  sandbox           = { size = 657, remaining = 4463 }
+  identity-baseline = { size = 1009, remaining = 4111 }
+  workloads         = { size = 873, remaining = 4247 }
+  workloads-gpu     = { size = 903, remaining = 4217 }
+  sandbox           = { size = 914, remaining = 4206 }
 }
 ```
 
@@ -76,36 +84,60 @@ Identity Center defines five permission sets, granted to groups and never to ind
 | `SecurityAudit` | 8 hours | Security review across the organization |
 | `Billing` | 4 hours | Cost and usage visibility |
 
+## Cost guardrails
+
+[`live/organization/billing.tf`](live/organization/billing.tf) watches spend for the whole organization from the management account, which pays for every member account:
+
+- A monthly budget (50 USD by default) that emails at 40% and 100% of actual spend and at 100% of the forecast.
+- Cost Anomaly Detection per service, emailing any anomaly with a total impact of 5 USD or more. A budget cannot catch a forgotten GPU in the first week of a month; an anomaly monitor can.
+
+The alert address comes from a secret, so it is not in the repository.
+
 ## Deployment
 
-Nothing in CI holds an AWS key. GitHub mints an OIDC token that AWS trusts, exchanged for a short-lived role:
+Nothing in CI holds an AWS key. GitHub mints an OIDC token that AWS trusts, exchanged for a short-lived role. The roles trust this repository by its numeric owner and repository IDs (GitHub's immutable subject claim), so a renamed repository keeps access and a new repository reusing the name gets none.
 
-- Pull request: `fmt`, `validate` for every directory, `tflint`, `trivy`, then `plan` against a read-only role, posted as a comment.
-- Merge to `main`: `apply` against a deployment role, behind a protected `landing-zone` environment so it is a reviewed step rather than automatic.
+- **Pull request:** `fmt`, `validate` for every directory, `tflint`, `trivy`, then `plan` with a read-only role that reads the state without taking the lock. The comment lists the resources that would change, not their attributes: a full plan carries account IDs in every ARN, and the logs and comments of a public repository are public.
+- **Merge to `main`:** plan again, then `apply` with the apply role. That role trusts only the `landing-zone` environment, and the environment requires a reviewer, so merging alone never changes the organization.
 
-The `plan` and `apply` jobs are gated on `vars.AWS_PLAN_ROLE_ARN` and `vars.AWS_APPLY_ROLE_ARN` being set, so a fresh clone stays green without credentials.
+Role ARNs, the state bucket and the alert address are repository and environment **secrets**, not variables: none is a credential, but secrets are masked in public logs.
 
 ### First run
 
-```sh
-# 1. State bucket, once, with local state
-cd bootstrap && terraform init && terraform apply
+Everything after this runs from GitHub Actions. This part cannot, because it creates the roles the pipeline uses. It needs administrator credentials in the management account and IAM Identity Center enabled once in the console (it has no API to enable it). Enabling it with Organizations also creates the organization; Terraform adopts it with an import block.
 
-# 2. Everything else
-cd ../live/organization
-terraform init -backend-config=backend.hcl
-terraform plan
+```sh
+# 1. An empty state bucket in the management account (names are global: pick your own)
+aws s3api create-bucket --bucket <state-bucket> --region eu-central-1 \
+  --create-bucket-configuration LocationConstraint=eu-central-1
+
+# 2. Bootstrap: adopts the bucket (versioning, encryption, TLS-only) and creates the two GitHub roles.
+#    The GitHub OIDC provider must already exist in the account; it is read, not created.
+cd bootstrap
+terraform init -backend-config="bucket=<state-bucket>" -backend-config="region=eu-central-1"
+terraform apply -var state_bucket_name=<state-bucket>
+terraform output github_setup
+
+# 3. GitHub: secrets from that output, plus the alert address, and the protected environment
+gh secret set AWS_PLAN_ROLE_ARN
+gh secret set TF_STATE_BUCKET
+gh secret set BILLING_ALERT_EMAIL
+gh secret set ORGANIZATION_ID      # aws organizations describe-organization --query Organization.Id
+gh secret set AWS_APPLY_ROLE_ARN --env landing-zone   # after creating the environment with a required reviewer
 ```
+
+From then on, a pull request shows the plan and a merge applies it after approval.
 
 ## Requirements
 
 - Terraform >= 1.10, for S3 native state locking (`use_lockfile`), which removes the DynamoDB lock table older setups needed
 - AWS provider ~> 6.0
 - A management account with IAM Identity Center already enabled, since it cannot be turned on through the API
+- The GitHub OIDC identity provider already present in the management account (one per account, shared by every repository)
 
 ## Status
 
-The organization, SCP, Identity Center and security baseline modules are written and validated in CI. Account creation is deliberately not wired up: member accounts need a unique email each and are close to irreversible once created, so the repository stops at the point where applying it would create them.
+Activation in progress: the organization, OUs, guardrails, cost alerts and the pipeline's own roles are ready to apply. Next is account vending, one account per project that runs on AWS, each with its own state bucket, OIDC role and budget. The security baseline stays off until the Security and Log Archive accounts exist.
 
 ## License
 
