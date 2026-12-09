@@ -116,6 +116,11 @@ locals {
         NotAction = concat(local.global_actions, ["acm:*"])
         Condition = merge(
           { StringNotEquals = { "aws:RequestedRegion" = regions } },
+          # ACM uses KMS on the caller's behalf to protect a certificate's private
+          # key, so a CloudFront certificate in us-east-1 needs KMS there too. Only
+          # calls made through ACM are exempt: for any other request this key is
+          # absent, the condition holds, and the lock applies as before.
+          { StringNotLike = { "kms:ViaService" = "acm.*.amazonaws.com" } },
           local.region_exempt_condition,
         )
       },
