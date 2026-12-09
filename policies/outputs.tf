@@ -62,3 +62,8 @@ output "deny_identity_center_instances" {
   description = "Denies member accounts creating their own IAM Identity Center instance, so the organization instance stays the only one."
   value       = local.statement_deny_identity_center_instances
 }
+
+output "deny_all" {
+  description = "Denies every action, for accounts parked in the Suspended OU."
+  value       = local.statement_deny_all
+}

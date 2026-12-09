@@ -152,6 +152,17 @@ module "scp_sandbox" {
   tags    = local.tags
 }
 
+module "scp_suspended" {
+  source = "../../modules/scp"
+
+  name        = "${local.project_name}-suspended"
+  description = "Denies everything in accounts that are being retired"
+
+  statements = [module.statements.deny_all]
+  targets    = { suspended = module.organization.organizational_unit_ids["Suspended"] }
+  tags       = local.tags
+}
+
 ########################################
 # Identity Center
 ########################################

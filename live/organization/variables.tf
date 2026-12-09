@@ -43,3 +43,9 @@ variable "anomaly_monitor_arn" {
   type        = string
   default     = null
 }
+
+variable "account_email_domain" {
+  description = "Domain of the member accounts' root addresses (aws-<name>@<domain>). Supplied by CI from a secret, so the addresses are not in the repository."
+  type        = string
+  sensitive   = true
+}

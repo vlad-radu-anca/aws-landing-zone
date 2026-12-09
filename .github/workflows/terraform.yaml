@@ -87,6 +87,7 @@ jobs:
     env:
       TF_VAR_billing_alert_email: ${{ secrets.BILLING_ALERT_EMAIL }}
       TF_VAR_organization_id: ${{ secrets.ORGANIZATION_ID }}
+      TF_VAR_account_email_domain: ${{ secrets.ACCOUNT_EMAIL_DOMAIN }}
     steps:
       - uses: actions/checkout@v5
 
@@ -164,6 +165,7 @@ jobs:
     env:
       TF_VAR_billing_alert_email: ${{ secrets.BILLING_ALERT_EMAIL }}
       TF_VAR_organization_id: ${{ secrets.ORGANIZATION_ID }}
+      TF_VAR_account_email_domain: ${{ secrets.ACCOUNT_EMAIL_DOMAIN }}
     steps:
       - uses: actions/checkout@v5
 

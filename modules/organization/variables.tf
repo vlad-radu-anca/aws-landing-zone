@@ -20,6 +20,7 @@ variable "service_access_principals" {
     "securityhub.amazonaws.com",
     "sso.amazonaws.com",
     "account.amazonaws.com",
+    "iam.amazonaws.com", # centralised root access management for member accounts
   ]
 }
 
