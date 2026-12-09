@@ -12,9 +12,14 @@ resource "aws_organizations_organization" "this" {
   aws_service_access_principals = var.service_access_principals
 }
 
-data "aws_organizations_organization" "this" {
-  depends_on = [aws_organizations_organization.this]
-}
+# Read at plan time, deliberately without depends_on on the resource above.
+# With depends_on, any change to the organization's settings postpones this read
+# to apply, the root ID becomes unknown, and every OU's parent_id looks changed:
+# the plan then replaces every OU and policy attachment. The root ID never changes
+# for the life of an organization, so reading it early is safe. The organization
+# must therefore exist before the first plan: enabling IAM Identity Center
+# creates it, and create_organization = true then adopts it (import block).
+data "aws_organizations_organization" "this" {}
 
 locals {
   root_id = data.aws_organizations_organization.this.roots[0].id
