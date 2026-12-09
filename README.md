@@ -100,6 +100,15 @@ Adding a project:
 2. Add one line to `local.accounts` with its OU, and open a pull request. The plan shows the new account.
 3. Merge and approve the `landing-zone` environment.
 
+**Account baseline.** Each account then gets the same setup from [`modules/account-baseline`](modules/account-baseline/main.tf), applied inside it by the same pipeline (one folder per account under `live/accounts/`, since Terraform cannot create providers in a loop):
+
+- the project's own **state bucket**, versioned, encrypted and TLS-only;
+- the **GitHub OIDC provider** and two roles for the project's repository, trusted by its numeric IDs: `platform-github-plan` (pull requests and main, read-only) and `platform-github-deploy` (one protected environment);
+- a **budget** for the account;
+- `platform-landing-zone-read`, a read-only role that lets pull requests plan the account without administrator rights. The approved apply uses `OrganizationAccountAccessRole`; a new account's first baseline is applied after approval and planned on pull requests from then on.
+
+Every role is named `platform-*`, which the identity baseline SCP protects: not even the project's own deploy role can edit them or widen their trust. Member account IDs are masked in the logs before any step can print them.
+
 New accounts have **no root credentials**: centralised root access management lets the management account run the few tasks that need root (such as unlocking a bucket with a broken policy) without any member keeping a root password. Accounts are long-lived, because closing one takes 90 days; removing a line fails the plan rather than closing the account. To retire one, move it to Suspended, whose policy denies everything.
 
 ## Cost guardrails
@@ -143,6 +152,7 @@ gh secret set TF_STATE_BUCKET
 gh secret set BILLING_ALERT_EMAIL
 gh secret set ORGANIZATION_ID      # aws organizations describe-organization --query Organization.Id
 gh secret set ACCOUNT_EMAIL_DOMAIN # domain of the member accounts' root addresses
+gh secret set STATE_BUCKET_PREFIX  # project state buckets are <prefix>-<project>-tfstate
 gh secret set AWS_APPLY_ROLE_ARN --env landing-zone   # after creating the environment with a required reviewer
 ```
 

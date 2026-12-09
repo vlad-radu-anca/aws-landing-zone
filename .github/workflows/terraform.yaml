@@ -36,6 +36,8 @@ jobs:
           - modules/scp
           - modules/identity-center
           - modules/security-baseline
+          - modules/account-baseline
+          - live/accounts/website
           - policies
     defaults:
       run:
@@ -111,6 +113,14 @@ jobs:
           printf 'bucket = "%s"\nregion = "%s"\n' "$STATE_BUCKET" "$AWS_REGION" > backend.hcl
           terraform init -backend-config=backend.hcl -input=false -no-color >/dev/null
 
+      # GitHub masks the management account's ID (mask-aws-account-id above), not
+      # the member accounts'. Mask those too before anything can print them.
+      - name: Mask member account IDs
+        run: |
+          terraform output -json account_ids 2>/dev/null | jq -r '.[]?' | while read -r id; do
+            echo "::add-mask::$id"
+          done
+
       # The full plan carries account IDs in every ARN, and the logs of a public
       # repository are public: it is printed only when planning fails.
       - name: Plan
@@ -161,6 +171,14 @@ jobs:
                 "```\n</details>" end)
           ' plan.json > summary.md
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Plan the account baselines
+        working-directory: .
+        env:
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_VAR_landing_zone_state_bucket: ${{ secrets.TF_STATE_BUCKET }}
+          TF_VAR_state_bucket_prefix: ${{ secrets.STATE_BUCKET_PREFIX }}
+        run: scripts/accounts.sh plan | tee -a live/organization/summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Comment on the pull request
         if: github.event_name == 'pull_request'
@@ -216,6 +234,14 @@ jobs:
           printf 'bucket = "%s"\nregion = "%s"\n' "$STATE_BUCKET" "$AWS_REGION" > backend.hcl
           terraform init -backend-config=backend.hcl -input=false -no-color >/dev/null
 
+      # GitHub masks the management account's ID (mask-aws-account-id above), not
+      # the member accounts'. Mask those too before anything can print them.
+      - name: Mask member account IDs
+        run: |
+          terraform output -json account_ids 2>/dev/null | jq -r '.[]?' | while read -r id; do
+            echo "::add-mask::$id"
+          done
+
       # Only the summary line is printed, for the same reason as the plan.
       - name: Apply
         run: |
@@ -224,3 +250,12 @@ jobs:
             exit 1
           fi
           grep -E '^Apply complete' apply.log | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # After the organization, so a new account exists before its baseline.
+      - name: Apply the account baselines
+        working-directory: .
+        env:
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_VAR_landing_zone_state_bucket: ${{ secrets.TF_STATE_BUCKET }}
+          TF_VAR_state_bucket_prefix: ${{ secrets.STATE_BUCKET_PREFIX }}
+        run: scripts/accounts.sh apply | tee -a "$GITHUB_STEP_SUMMARY"
