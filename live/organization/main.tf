@@ -228,6 +228,14 @@ module "identity_center" {
       permission_set = "ReadOnly"
       accounts       = { for name, account in aws_organizations_account.this : name => account.id }
     },
+    # Cost lives in the management account, which pays for every member. The
+    # finance group sees it there (Cost Explorer by linked account, budgets,
+    # invoices) and nothing else; nobody gets administrator in that account.
+    {
+      group          = "finance"
+      permission_set = "Billing"
+      accounts       = { management = module.organization.management_account_id }
+    },
   ]
 
   tags = local.tags
