@@ -94,7 +94,14 @@ One AWS account per project that runs on AWS, created from [`live/organization/a
 
 | Account | OU | For |
 | --- | --- | --- |
+| `security` | Security | Security tooling, delegated administrator (planned) |
+| `log-archive` | Security | The organization's CloudTrail and Config logs (planned) |
 | `website` | Workloads/Prod | Personal site: S3, CloudFront, Lambda |
+| `clinical-ai` | Workloads/Gpu | private-clinical-ai: EKS with a GPU, deployed and destroyed per run |
+| `agentcore` | Workloads/NonProd | agentcore-order-agent: Bedrock AgentCore |
+| `iot` | Workloads/NonProd | IoT platform (planned) |
+| `data` | Workloads/NonProd | Data and MLOps platform (planned) |
+| `sandbox` | Sandbox | Experiments, cheap instance types only |
 
 Adding a project:
 
