@@ -86,7 +86,7 @@ Identity Center defines five permission sets, granted to groups and never to ind
 | `SecurityAudit` | 8 hours | Security review across the organization |
 | `Billing` | 4 hours | Cost and usage visibility |
 
-`platform-engineers` gets `Administrator` and `ReadOnly` in every vended account, so a new account is reachable from the access portal as soon as it exists. Each assignment becomes an IAM role in the account (`AWSReservedSSO_<permission set>_*`), assumed with short-lived credentials after an MFA sign-in. Member accounts have no IAM users and no access keys: people come in through Identity Center, pipelines through OIDC roles, and `OrganizationAccountAccessRole` remains as the break-glass path from the management account.
+`platform-engineers` gets `Administrator` and `ReadOnly` in every vended account, so a new account is reachable from the access portal as soon as it exists. Each assignment becomes an IAM role in the account (`AWSReservedSSO_<permission set>_*`), assumed with short-lived credentials after an MFA sign-in. Costs are read in the management account, which pays for every member: `finance` gets the `Billing` permission set there and nothing else, so Cost Explorer shows each account side by side without anyone holding administrator in the management account. Member accounts have no IAM users and no access keys: people come in through Identity Center, pipelines through OIDC roles, and `OrganizationAccountAccessRole` remains as the break-glass path from the management account.
 
 ## Accounts
 
